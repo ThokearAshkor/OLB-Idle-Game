@@ -813,10 +813,11 @@ function tick() {
   }
 
   // EXP per step
+  gainExp(1);
 
   // SP regen
   const spMax = maxSP(state.level) + (hasSkill('sp_max_bonus') ? 50 : 0);
-  const spRegen = hasSkill('sure_footed') ? 0.1 : 0.05;
+  const spRegen = hasSkill('sp_regen_2x') ? 0.1 : 0.05;
   state.sp = Math.min(spMax, state.sp + spRegen);
 
   // HP regen (nature skill)
