@@ -548,7 +548,7 @@ const LOCATIONS = [
 const AFFINITY_THRESHOLDS = [3, 8, 16, 28];
 
 const SKILL_EFFECTS = {
-  endurance: ['sure_footed','bonus_steps','sp_max_bonus','double_step_exp'],
+  endurance: ['sp_regen_2x','bonus_steps','sp_max_bonus','double_step_exp'],
   luck:      ['item_rate_up','rare_rate_up','exp_windfall','mile_bonus'],
   arcane:    ['arcane_freq','arcane_exp','mp_max_bonus','deep_road_exp'],
   nature:    ['hp_regen','beast_heal','hp_max_bonus','loc_exp'],
@@ -885,7 +885,7 @@ function widgetTick() {
 
   // SP regen
   const spMax = maxSP(state.level)+(skills.has('sp_max_bonus')?50:0);
-  const spRegen = skills.has('sure_footed') ? 0.1 : 0.05;
+  const spRegen = skills.has('sp_regen_2x') ? 0.1 : 0.05;
   state.sp = Math.min(spMax, state.sp+spRegen);
 
   // HP regen
