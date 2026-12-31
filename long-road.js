@@ -21,7 +21,7 @@ const rewardTracker = Core.createRewardActivityTracker(() => {
 // ── Shared game rules ─────────────────────────────────
 const {
   LOCATIONS, AFFINITY_THRESHOLDS, SKILLS, TITLES, ITEMS,
-  expToNext, maxHP, maxMP, maxSP
+  STEP_MILESTONES, expToNext, maxHP, maxMP, maxSP
 } = Core;
 
 // ── Events ────────────────────────────────────────────
@@ -543,7 +543,6 @@ function logFind(html, chips)   { pushLog('Found',        'tag-event','dot-event
 function logRare(html, chips)   { pushLog('Rare find',    'tag-rare', 'dot-rare', 'ev-rare',  html, chips); }
 function logLevel(html, chips)  { pushLog('Level up',     'tag-level','dot-level','ev-level', html, chips); }
 function logMile(html, chips)   { pushLog('Milestone',    '',         '',         '',          html, chips); }
-function logRest(html)          { pushLog('Resting',      '',         'dot-rest', 'ev-rest',   html); }
 function logWake(html)          { pushLog('Resumed',      '',         '',         '',          html); }
 function logTitle(html, chips)  { pushLog('Title earned', 'tag-rare', 'dot-rare', 'ev-rare',  html, chips); }
 function logSkill(html, chips)  { pushLog('Skill learned','tag-skill','dot-skill','ev-skill', html, chips); }
@@ -599,7 +598,12 @@ function tryItemDrop(fromSocial = false) {
   const rareBoost   = hasSkill('rare_rate_up')   ? 3 : 1;
   const socialBoost = (fromSocial && hasSkill('social_items')) ? 2 : 1;
 
-  const pool = eligible.map(i => ({
+    // Lucky Find: every 10th item you find is guaranteed to be uncommon or better
+  const luckyFloor = hasSkill('daily_rare_floor') && (state.itemsFound + 1) % 10 === 0;
+  const floorItems = eligible.filter(i => i.rarity !== 'common');
+  const source = luckyFloor && floorItems.length ? floorItems : eligible;
+
+  const pool = source.map(i => ({
     ...i,
     weight: i.rarity === 'common'   ? 10
           : i.rarity === 'uncommon' ? 4 * socialBoost
@@ -666,7 +670,6 @@ function checkLocation() {
 }
 
 // ── Milestones ────────────────────────────────────────
-const STEP_MILESTONES = [1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000];
 let _lastMilestone = 0;
 function checkMilestone() {
   for (const m of STEP_MILESTONES) {
@@ -688,6 +691,98 @@ let state = null;
 let activePanel = 'log';
 let visibleLogEntries = LOG_PAGE_SIZE;
 
+// ── Event handling ────────────────────────────────────
+const FORCED_REST_LINES = [
+  `The world tilts. You find the nearest ditch and fold yourself into it, too spent to go further. You will continue when you can.`,
+  `Your legs give out on a patch of grass beside the road. You do not choose to stop — the road chooses for you. You sleep where you fall.`,
+  `Something has taken too much from you today. You crawl under a hedgerow and close your eyes. The road will still be there in the morning.`,
+  `You stagger to a milestone and sit against it, then do not get up. The stars wheel overhead while you recover what you can.`,
+  `The road wins this round. You find a hollow tree and squeeze yourself inside it, sleeping badly but sleeping nonetheless.`,
+];
+
+// Turns a rewards object into the little chips shown under a log entry
+function rewardChips(rewards) {
+  const chips = [];
+  if (rewards.exp) chips.push({ label: `+ ${rewards.exp} exp`, cls: 'chip-exp' });
+  for (const [key, label] of [['hp', 'HP'], ['mp', 'MP'], ['sp', 'SP']]) {
+    const value = rewards[key];
+    if (value) chips.push({ label: `${value > 0 ? '+' : ''}${value} ${label}`, cls: value > 0 ? 'chip-stat' : 'chip-cost' });
+  }
+  return chips;
+}
+
+// Decides which event fires next: seasonal, then location, then the general pool
+function pickEvent() {
+  // Seasonal events replace ~40% of normal events while a holiday window is active
+  const season = getSeasonalWindow();
+  if (season && Math.random() < 0.40) return weightedPick(SEASONAL_EVENTS[season]);
+
+  // Location events: 30% of the time (45% with Trail-Reader)
+  const locEvents = LOCATION_EVENTS[state.locationIndex];
+  if (locEvents && Math.random() < (hasSkill('loc_event_freq') ? 0.45 : 0.30)) {
+    return locEvents[Math.floor(Math.random() * locEvents.length)];
+  }
+
+  // General pool, with the social/arcane frequency skills nudging the odds
+  const socialWeight = hasSkill('social_freq') ? 1.25 : 1;
+  const arcaneWeight = hasSkill('arcane_freq') ? 1.25 : 1;
+  return weightedPick(EVENTS.map(e => ({
+    ...e,
+    weight: e.weight * (e.affinity === 'social' ? socialWeight : e.affinity === 'arcane' ? arcaneWeight : 1)
+  })));
+}
+
+// 0 HP: the traveler makes camp early and carries on next tick
+function forceRest() {
+  const hpMax = maxHP(state.level) + (hasSkill('hp_max_bonus') ? 40 : 0);
+  state.isResting = true;
+  state.forcedRest = true;
+  state.forcedRests = (state.forcedRests || 0) + 1;
+  // Partial restore: 50% HP normally, 75% with Second Wind; full MP/SP
+  state.hp = Math.floor(hpMax * (hasSkill('better_recovery') ? 0.75 : 0.5));
+  state.mp = maxMP(state.level) + (hasSkill('mp_max_bonus') ? 40 : 0);
+  state.sp = maxSP(state.level) + (hasSkill('sp_max_bonus') ? 50 : 0);
+  logForced(FORCED_REST_LINES[Math.floor(Math.random() * FORCED_REST_LINES.length)]);
+}
+
+// Applies one event: rewards, log entry, skill effects, forced rest
+function resolveEvent(ev) {
+  const rewards = ev.rewards();
+  state.affinities[ev.affinity] = (state.affinities[ev.affinity] || 0) + 1;
+  applyRewards(rewards, ev.affinity);
+  logEvent(ev.text(state), rewardChips(rewards));
+  state.eventsFound++;
+
+  if (state.hp <= 0) {
+    forceRest();
+    checkSkills();
+    return;
+  }
+
+  // Beast-Familiar: nature encounters restore HP/SP
+  if (ev.affinity === 'nature' && hasSkill('beast_heal')) {
+    const hpMax = maxHP(state.level) + (hasSkill('hp_max_bonus') ? 40 : 0);
+    const spMax = maxSP(state.level) + (hasSkill('sp_max_bonus') ? 50 : 0);
+    state.hp = Math.min(hpMax, state.hp + 10);
+    state.sp = Math.min(spMax, state.sp + 15);
+  }
+
+  // Social encounters sometimes leave you with something (Trader's Eye improves what)
+  if (ev.affinity === 'social' && Math.random() < 0.15) tryItemDrop(true);
+
+  checkSkills();
+}
+
+// Fires whatever the road throws at the traveler next
+function runEvent() {
+  // Glimpses of other travelers are rare (more common with The Wander-Sense)
+  if (Math.random() < (hasSkill('glimpse_freq') ? 0.10 : 0.05)) {
+    tryGlimpseEvent();
+    return;
+  }
+  resolveEvent(pickEvent());
+}
+
 function tick() {
   // Rest is now an event consequence, never a real-world nightly shutdown.
   // A forced rest lasts for one tick, then the idle journey resumes.
@@ -708,8 +803,16 @@ function tick() {
   state.steps++;
   state.locationSteps++;
 
+    // Storied Road: bonus EXP at the start of each new day (every hour of walking)
+  if (state.travelSeconds % 3600 === 0 && hasSkill('day_bonus')) {
+    const bonus = state.days * 5;
+    gainExp(bonus);
+    pushLog('Storied Road', 'tag-skill', 'dot-skill', 'ev-skill',
+      `Day ${state.days} begins. Your reputation has travelled ahead of you.`,
+      [{ label: `+ ${bonus} exp`, cls: 'chip-exp' }]);
+  }
+
   // EXP per step
-  gainExp(1);
 
   // SP regen
   const spMax = maxSP(state.level) + (hasSkill('sp_max_bonus') ? 50 : 0);
@@ -736,108 +839,13 @@ function tick() {
   checkLocation();
   checkTitles();
 
-  // Event cooldown
+    // Event cooldown
   _eventCooldown--;
   if (_eventCooldown <= 0) {
-    const socialFreqBoost = hasSkill('social_freq') ? 0.8 : 1;
-    const arcaneFreqBoost = hasSkill('arcane_freq') ? 0.8 : 1;
-
-        // 5% chance of a glimpse event (10% with glimpse_freq skill)
-    const base = 45, spread = 45;
-    const socialMod = hasSkill('social_freq') ? 0.8 : 1;
-    const arcaneMod = hasSkill('arcane_freq') ? 0.8 : 1;
-    const glimpseChance = hasSkill('glimpse_freq') ? 0.10 : 0.05;
-    if (Math.random() < glimpseChance) {
-      tryGlimpseEvent();
-      _eventCooldown = Math.round((base + Math.random() * spread) * Math.min(socialMod, arcaneMod));
-      if (_tickCount % 30 === 0) save();
-      updateUI();
-      return;
-    }
-
-    // Check for seasonal events (replace ~40% of normal events during active windows)
-    const season = getSeasonalWindow();
-    const seasonalPool = season ? SEASONAL_EVENTS[season] : null;
-    if (seasonalPool && Math.random() < 0.40) {
-      const ev = weightedPick(seasonalPool);
-      const rewards = ev.rewards();
-      state.affinities[ev.affinity] = (state.affinities[ev.affinity] || 0) + 1;
-      applyRewards(rewards, ev.affinity);
-      const chips = [];
-      if (rewards.exp) chips.push({ label: `+ ${rewards.exp} exp`, cls: 'chip-exp' });
-      if (rewards.hp)  chips.push({ label: `${rewards.hp > 0 ? '+' : ''}${rewards.hp} HP`, cls: rewards.hp > 0 ? 'chip-stat' : 'chip-cost' });
-      if (rewards.mp)  chips.push({ label: `${rewards.mp > 0 ? '+' : ''}${rewards.mp} MP`, cls: rewards.mp > 0 ? 'chip-stat' : 'chip-cost' });
-      if (rewards.sp)  chips.push({ label: `${rewards.sp > 0 ? '+' : ''}${rewards.sp} SP`, cls: rewards.sp > 0 ? 'chip-stat' : 'chip-cost' });
-      logEvent(ev.text(state), chips);
-      state.eventsFound++;
-      checkSkills();
-      _eventCooldown = Math.round((base + Math.random() * spread) * Math.min(socialMod, arcaneMod));
-      if (_tickCount % 30 === 0) save();
-      updateUI();
-      return;
-    }
-
-    // 30% chance to fire a location-specific event if one exists here
-    // boosted to 45% with loc_event_freq skill
-        const locEventChance = hasSkill('loc_event_freq') ? 0.45 : 0.30;
-    const locEvents = LOCATION_EVENTS[state.locationIndex];
-    let ev;
-    if (locEvents && Math.random() < locEventChance) {
-      ev = locEvents[Math.floor(Math.random() * locEvents.length)];
-    } else {
-      const pool = EVENTS.map(e => ({
-        ...e,
-        weight: e.weight
-          * (e.affinity === 'social' ? (1 / socialFreqBoost) : 1)
-          * (e.affinity === 'arcane' ? (1 / arcaneFreqBoost) : 1)
-      }));
-      ev = weightedPick(pool);
-    }
-    const rewards = ev.rewards();
-    state.affinities[ev.affinity] = (state.affinities[ev.affinity] || 0) + 1;
-    applyRewards(rewards, ev.affinity);
-
-    const chips = [];
-    if (rewards.exp) chips.push({ label: `+ ${rewards.exp} exp`, cls: 'chip-exp' });
-    if (rewards.hp)  chips.push({ label: `${rewards.hp > 0 ? '+' : ''}${rewards.hp} HP`, cls: rewards.hp > 0 ? 'chip-stat' : 'chip-cost' });
-    if (rewards.mp)  chips.push({ label: `${rewards.mp > 0 ? '+' : ''}${rewards.mp} MP`, cls: rewards.mp > 0 ? 'chip-stat' : 'chip-cost' });
-    if (rewards.sp)  chips.push({ label: `${rewards.sp > 0 ? '+' : ''}${rewards.sp} SP`, cls: rewards.sp > 0 ? 'chip-stat' : 'chip-cost' });
-    logEvent(ev.text(state), chips);
-    state.eventsFound++;
-
-    // 0 HP → forced early rest
-    if (state.hp <= 0) {
-      state.hp = 0;
-      state.isResting = true;
-      state.forcedRest = true;
-      state.forcedRests = (state.forcedRests || 0) + 1;
-      state.days++;
-      // Partial restore: 50% HP normally, 75% with better_recovery skill
-      const hpMax = maxHP(state.level) + (hasSkill('hp_max_bonus') ? 40 : 0);
-      const recoveryRate = hasSkill('better_recovery') ? 0.75 : 0.5;
-      state.hp = Math.floor(hpMax * recoveryRate);
-      state.mp = maxMP(state.level) + (hasSkill('mp_max_bonus') ? 40 : 0);
-      state.sp = maxSP(state.level) + (hasSkill('sp_max_bonus') ? 50 : 0);
-      const forcedRestLines = [
-        `The world tilts. You find the nearest ditch and fold yourself into it, too spent to go further. You will continue when you can.`,
-        `Your legs give out on a patch of grass beside the road. You do not choose to stop — the road chooses for you. You sleep where you fall.`,
-        `Something has taken too much from you today. You crawl under a hedgerow and close your eyes. The road will still be there in the morning.`,
-        `You stagger to a milestone and sit against it, then do not get up. The stars wheel overhead while you recover what you can.`,
-        `The road wins this round. You find a hollow tree and squeeze yourself inside it, sleeping badly but sleeping nonetheless.`,
-      ];
-      logForced(forcedRestLines[Math.floor(Math.random() * forcedRestLines.length)]);
-      save(); updateUI(); return;
-    }
-
-    // Beast-Familiar: animal events restore HP/SP
-    if (ev.affinity === 'nature' && hasSkill('beast_heal')) {
-      state.hp = Math.min(maxHP(state.level) + (hasSkill('hp_max_bonus')?40:0), state.hp + 10);
-      state.sp = Math.min(spMax, state.sp + 15);
-    }
-
-    checkSkills();
-
-    _eventCooldown = Math.round((base + Math.random() * spread) * Math.min(socialMod, arcaneMod));
+    runEvent();
+    const freqMod = Math.min(hasSkill('social_freq') ? 0.8 : 1, hasSkill('arcane_freq') ? 0.8 : 1);
+    _eventCooldown = Math.round((45 + Math.random() * 45) * freqMod);
+    if (state.isResting) { save(); updateUI(); return; }  // a forced rest ends this tick
   }
 
   // Item drop
@@ -1180,7 +1188,7 @@ function switchPanel(name) {
   });
   if (name === 'skills')     renderSkillsPanel();
   if (name === 'collection') renderCollectionPanel();
-  if (name === 'titles')     { renderTitlesPanel(); renderRestartButton(); }
+  if (name === 'titles')     { renderTitlesPanel(); }
 }
 
 // ── Portrait upload ───────────────────────────────────
