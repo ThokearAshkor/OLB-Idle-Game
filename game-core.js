@@ -39,7 +39,7 @@
       { name: 'Serendipity', desc: 'Rare item chance doubled. The road rewards surprise.', effect: 'rare_rate_up' },
       { name: 'Windfall', desc: 'Events occasionally award double EXP.', effect: 'exp_windfall' },
       { name: 'The Golden Mile', desc: 'Every 500 steps can trigger a bonus item drop.', effect: 'mile_bonus' },
-      { name: 'Lucky Find', desc: 'Once per day, an item drop is guaranteed at full uncommon rarity or better.', effect: 'daily_rare_floor' },
+      { name: 'Lucky Find', desc: 'Every 10th item you find is guaranteed to be uncommon or better.', effect: 'daily_rare_floor' },
     ]},
     arcane: { icon: '✨', label: 'Arcane', color: '#5B7FA6', barColor: '#5B7FA6', skills: [
       { name: 'Wayward Sense', desc: 'Strange events occur 20% more often.', effect: 'arcane_freq' },
@@ -59,7 +59,7 @@
       { name: 'Well-Met', desc: 'Gain 30% bonus EXP from encounters.', effect: 'social_exp' },
       { name: 'A Friendly Face', desc: 'NPC encounters occur 20% more often.', effect: 'social_freq' },
       { name: "Trader's Eye", desc: 'Encounter item drops have improved rarity.', effect: 'social_items' },
-      { name: 'Storied Road', desc: 'Each new day grants bonus EXP.', effect: 'day_bonus' },
+      { name: 'Storied Road', desc: 'Each new day on the road (every hour of walking) grants bonus EXP.', effect: 'day_bonus' },
       { name: 'Fellow Traveler', desc: 'Glimpse events from other travelers occasionally restore HP and SP. The road is less lonely than it was.', effect: 'glimpse_heal' },
     ]},
   };
